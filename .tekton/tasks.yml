@@ -13,7 +13,7 @@
 apiVersion: tekton.dev/v1beta1
 kind: Task
 metadata:
-  name: cleanup-task
+  name: cleanup
   labels:
     app.kubernetes.io/part-of: sample-app-ci-cd
 spec:
