@@ -1,114 +1,37 @@
-# ---------------------------------------------------------------------------
-# Tekton Tasks for the sample-app CI/CD pipeline.
-#
-# Each task is reusable and operates on a shared `source` workspace that is
-# backed by the PersistentVolumeClaim defined in pvc.yml.
-#
-# Tasks defined here:
-#   1. cleanup-task  - clears the shared workspace before a fresh run
-#   2. git-clone-task - clones the application source into the workspace
-#   3. lint-task     - runs flake8 against the cloned source
-#   4. test-task     - runs the unit tests with nosetests
-# ---------------------------------------------------------------------------
-apiVersion: tekton.dev/v1beta1
-kind: Task
-metadata:
-  name: cleanup
-  labels:
-    app.kubernetes.io/part-of: sample-app-ci-cd
-spec:
-  description: >-
-    Clean up / reset the shared workspace so each pipeline run starts from a
-    known-empty state.
-  workspaces:
-    - name: source
-      description: The workspace whose contents will be removed.
-  steps:
-    - name: cleanup
-      image: ubuntu
-      script: |
-        #!/usr/bin/env bash
-        set -eu
-        echo "Cleaning up resources in workspace: $(workspaces.source.path)"
-        # Remove everything (including dotfiles) but keep the directory itself.
-        rm -rf "$(workspaces.source.path)"/* "$(workspaces.source.path)"/.[!.]* 2>/dev/null || true
-        echo "Workspace cleaned."
----
-apiVersion: tekton.dev/v1beta1
-kind: Task
-metadata:
-  name: git-clone-task
-  labels:
-    app.kubernetes.io/part-of: sample-app-ci-cd
-spec:
-  description: Clone the application git repository into the shared workspace.
-  params:
-    - name: repo-url
-      type: string
-      description: The git repository URL to clone.
-    - name: branch
-      type: string
-      description: The branch to check out.
-      default: main
-  workspaces:
-    - name: source
-      description: The workspace the repo will be cloned into.
-  steps:
-    - name: clone
-      image: alpine/git:latest
-      script: |
-        #!/usr/bin/env sh
-        set -eu
-        echo "Cloning $(params.repo-url) (branch: $(params.branch))"
-        git clone --depth 1 --branch "$(params.branch)" \
-          "$(params.repo-url)" "$(workspaces.source.path)"
-        echo "Clone complete:"
-        ls -la "$(workspaces.source.path)"
----
-apiVersion: tekton.dev/v1beta1
-kind: Task
-metadata:
-  name: lint-task
-  labels:
-    app.kubernetes.io/part-of: sample-app-ci-cd
-spec:
-  description: Run flake8 static analysis against the application source.
-  workspaces:
-    - name: source
-      description: Workspace containing the cloned source code.
-  steps:
-    - name: lint
+# ============================================================
+# CI Workflow
+# Runs dependency installation, linting, and tests on main
+# ============================================================
+
+name: CI workflow
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
       image: python:3.9-slim
-      workingDir: $(workspaces.source.path)
-      script: |
-        #!/usr/bin/env bash
-        set -eu
-        echo "Installing flake8..."
-        pip install --no-cache-dir flake8
-        echo "Running flake8..."
-        flake8 .
-        echo "Lint passed."
----
-apiVersion: tekton.dev/v1beta1
-kind: Task
-metadata:
-  name: test-task
-  labels:
-    app.kubernetes.io/part-of: sample-app-ci-cd
-spec:
-  description: Run the unit test suite with nosetests.
-  workspaces:
-    - name: source
-      description: Workspace containing the cloned source code.
-  steps:
-    - name: run-tests
-      image: python:3.9
-      workingDir: $(workspaces.source.path)
-      script: |
-        #!/usr/bin/env bash
-        set -eu
-        echo "Installing dependencies..."
-        pip install --no-cache-dir -r requirements.txt
-        echo "Running unit tests with nose..."
-        nosetests -v
-        echo "Tests passed."
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip --root-user-action=ignore
+          pip install -r requirements.txt
+          pip install flake8 nose spec coverage
+
+      - name: Lint with flake8
+        run: |
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 . --count --max-complexity=10 --max-line-length=127 --statistics
+
+      - name: Run unit tests with nose
+        run: |
+          nosetests -v --with-spec --spec-color --with-coverage --cover-package=app
